@@ -21,6 +21,43 @@ class ParserTransportTests(unittest.TestCase):
             self.assertEqual(media.data['file'], 'file:///app/data/parser-cache/sample%20video.mp4')
             self.assertEqual(bot.call_api.await_args.kwargs['file'], '/app/data/parser-cache/sample video.mp4')
 
+    def test_shared_cache_chmods_files_for_container_user(self):
+        import os
+        import stat
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            path = Path(root) / 'card.png'
+            path.write_bytes(b'png')
+            os.chmod(path, 0o600)
+            bot = SimpleNamespace(self_id='10', call_api=AsyncMock(), send=AsyncMock())
+            config = SimpleNamespace(cache_dir=Path(root), container_cache_dir='/app/data/parser-cache')
+            transport = Transport(bot, SimpleNamespace(group_id=12), config)
+            asyncio.run(transport.send([Image.fromFileSystem(str(path))]))
+            if os.name != 'nt':
+                # Windows chmod only toggles the read-only bit, so POSIX modes
+                # are only observable on the deployment platform.
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+            media = bot.send.await_args.args[1][0]
+            self.assertEqual(media.data['file'], 'file:///app/data/parser-cache/card.png')
+
+    def test_shared_cache_does_not_chmod_files_outside_cache(self):
+        import os
+        import stat
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory() as root:
+            cache = Path(root) / 'cache'
+            cache.mkdir()
+            path = Path(root) / 'outside.png'
+            path.write_bytes(b'png')
+            os.chmod(path, 0o600)
+            config = SimpleNamespace(cache_dir=cache, container_cache_dir='/app/data/parser-cache')
+            transport = Transport(SimpleNamespace(), SimpleNamespace(), config)
+            self.assertIsNone(transport.mapped_path(path))
+            if os.name != 'nt':
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+
     def test_forward_and_files_use_separate_onebot_actions(self):
         bot = SimpleNamespace(self_id='10', call_api=AsyncMock(), send=AsyncMock())
         event = SimpleNamespace(group_id=12, user_id=42)
