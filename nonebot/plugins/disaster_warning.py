@@ -18,6 +18,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import types
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
@@ -53,6 +54,8 @@ LIST_INTERVAL = 60
 #: 列表接口正常返回 50 条；首轮少于这个数说明可能拿到空/半截响应，不设基线，
 #: 否则下一轮恢复后会把整页历史当成新事件全推出去。
 LIST_BASELINE_MIN = 40
+#: 可从事件库恢复去重状态的地震源（EEW 与正式测定保持独立）。
+_EARTHQUAKE_SOURCES = frozenset({'cenc_eew', 'cenc', 'jma_eew', 'jma'})
 EQSC_DEFAULT_INTERVAL = 120
 EQSC_MIN_INTERVAL = 30
 EQSC_MAX_INTERVAL = 600
@@ -173,6 +176,43 @@ class Runtime:
         self.reload_config()
         self.state = state_mod.load(self.state_path)
         self.store.prune(store_mod.KEEP_DAYS)
+        self._restore_earthquake_seen()
+
+    def _restore_earthquake_seen(self) -> None:
+        """用事件库补回已从 JSON 被挤掉的地震去重键。
+
+        仅恢复仍可证明已处理的记录：有推送记录，或状态为 pushed/failed，
+        或曾被“同一地震已播报”拦截。filtered/中间报不能凭空创建播报身份，
+        否则会漏掉该事件随后第一次合格通知。
+        """
+        for row in self.store.earthquake_dedup_history():
+            source = str(row.get('source') or '').strip()
+            event_id = str(row.get('event_id') or '').strip()
+            event_key = str(row.get('event_key') or '').strip()
+            if source not in _EARTHQUAKE_SOURCES or not event_id or not event_key:
+                continue
+            if not event_key.startswith(source + ':'):
+                continue
+            try:
+                seen_at = float(row.get('last_seen'))
+            except (TypeError, ValueError):
+                continue
+            if seen_at <= 0:
+                continue
+            self.state['seen'].setdefault(event_key, seen_at)
+            status = str(row.get('status') or '')
+            detail = str(row.get('detail') or '')
+            if not (
+                status in ('pushed', 'failed')
+                or detail == '同一地震已播报'
+                or bool(row.get('had_push'))
+            ):
+                continue
+            identity = tone_mod.alert_identity(
+                'earthquake',
+                types.SimpleNamespace(source=source, event_id=event_id),
+            )
+            self.state['seen'].setdefault(identity, seen_at)
 
     def reload_config(self) -> dict[str, Any]:
         self.config = config_mod.load_config(self.config_path)
@@ -288,6 +328,20 @@ class Runtime:
 
         state_mod.record_poll(self.state, kind)
         self._cache(kind, events)
+        if events:
+            active_keys: set[str] = set()
+            for event in events:
+                active_keys.add(event.key)
+                active_keys.add(tone_mod.alert_identity('earthquake', event))
+            state_mod.refresh_earthquake_seen(
+                self.state,
+                events[0].source,
+                active_keys,
+                complete=(
+                    not kind.endswith('_list')
+                    or len(events) >= LIST_BASELINE_MIN
+                ),
+            )
         if not self.state['initialized'].get(kind):
             if kind.endswith('_list') and len(events) < LIST_BASELINE_MIN:
                 await self._save_state()

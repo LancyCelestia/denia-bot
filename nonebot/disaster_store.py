@@ -263,6 +263,22 @@ class EventStore:
             (str(status or 'filtered'), str(event_key or '')),
         )
 
+    def earthquake_dedup_history(self) -> list[dict[str, Any]]:
+        """返回保留期内可恢复的地震去重历史，附是否已有推送记录。"""
+        cutoff = time.time() - KEEP_DAYS * 86400
+        return self._query(
+            """
+            SELECT e.event_key, e.source, e.event_id, e.status, e.detail,
+                   e.last_seen,
+                   EXISTS(SELECT 1 FROM pushes p WHERE p.event_key=e.event_key)
+                       AS had_push
+            FROM events e
+            WHERE e.kind='earthquake' AND e.last_seen>=?
+            ORDER BY e.last_seen DESC
+            """,
+            (cutoff,),
+        )
+
     # ---------------------------------------------------------------- 推送
     def record_push(
         self,

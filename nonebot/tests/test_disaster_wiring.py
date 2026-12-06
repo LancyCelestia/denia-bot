@@ -8,6 +8,7 @@ import asyncio
 import os
 import sys
 import tempfile
+import time
 import unittest
 from dataclasses import replace
 from pathlib import Path
@@ -61,6 +62,33 @@ JMA_EEW = {
     'isTraining': False,
     'isAssumption': False,
 }
+
+
+def cenc_list_item(index, event_id=None, *, occurred_at=None):
+    return {
+        'type': 'reviewed',
+        'EventID': event_id or f'CD.{index}',
+        'time': occurred_at or f'2026-10-31 00:{index:02d}:00',
+        'placeName': f'地点{index}',
+        'magnitude': '4.0',
+        'depth': '10',
+        'latitude': '30.0',
+        'longitude': '120.0',
+        'intensity': '4',
+    }
+
+
+def jma_list_item(index, event_id=None, *, occurred_at=None):
+    return {
+        'EventID': event_id or f'JMA.{index}',
+        'time': occurred_at or f'2026-10-31 00:{index:02d}:00',
+        'location': f'日本地点{index}',
+        'magnitude': '4.0',
+        'depth': '10',
+        'latitude': '35.0',
+        'longitude': '139.0',
+        'shindo': '4',
+    }
 
 
 def event(text, user_id=1000):
@@ -377,6 +405,224 @@ class WiringTest(unittest.TestCase):
         self.assertTrue(status['earthquake_free'])
         self.assertIn('last_poll', status)
         self.assertIn('CENC', plugin._format_status(runtime))
+
+
+    def test_weather_capacity_cannot_evict_earthquake_dedup(self):
+        source = FakeSource()
+        pushed = []
+        runtime = self.runtime(source, pushed)
+        cenc = {f'No{index}': cenc_list_item(index) for index in range(1, 41)}
+        jma = {f'No{index}': jma_list_item(index) for index in range(1, 41)}
+
+        async def scenario():
+            source.cenc_list_data = dict(cenc)
+            source.jma_list_data = dict(jma)
+            await runtime.poll_lists()
+            self.assertEqual(pushed, [], '首轮基线不推历史')
+
+            cenc['No41'] = cenc_list_item(41, 'CENC.NEW', occurred_at='2026-10-31 12:00:00')
+            jma['No41'] = jma_list_item(41, 'JMA.NEW', occurred_at='2026-10-31 12:00:00')
+            source.cenc_list_data = dict(cenc)
+            source.jma_list_data = dict(jma)
+            await runtime.poll_lists()
+            self.assertEqual(len(pushed), 2)
+
+            now = time.time()
+            quake_keys = (
+                'cenc:CENC.NEW:1',
+                'alert:earthquake:cenc:CENC.NEW',
+                'jma:JMA.NEW:1',
+                'alert:earthquake:jma:JMA.NEW',
+            )
+            for key in quake_keys:
+                self.assertIn(key, runtime.state['seen'])
+                runtime.state['seen'][key] = now - 120
+            for index in range(1001):
+                runtime.state['seen'][f'jian:weather:{index}'] = now - 100 + index / 100
+            await runtime._save_state()
+
+            await runtime.poll_lists()
+            self.assertEqual(len(pushed), 2, '天气键不能挤出地震去重键')
+
+            cenc['No42'] = cenc_list_item(42, 'CENC.AFTER', occurred_at='2026-10-31 13:00:00')
+            source.cenc_list_data = dict(cenc)
+            await runtime.poll_lists()
+            self.assertEqual(len(pushed), 3)
+
+        asyncio.run(scenario())
+
+    def test_active_list_event_survives_age_restart_and_complete_polls_recycle(self):
+        source = FakeSource()
+        pushed = []
+        runtime = self.runtime(source, pushed)
+        baseline = {f'No{index}': cenc_list_item(index) for index in range(1, 41)}
+        old_item = cenc_list_item(41, 'CENC.OLD', occurred_at='2026-10-31 12:00:00')
+        old_keys = ('cenc:CENC.OLD:1', 'alert:earthquake:cenc:CENC.OLD')
+
+        async def scenario():
+            source.cenc_list_data = dict(baseline)
+            await runtime.poll_lists()
+            full = dict(baseline)
+            full['No41'] = old_item
+            source.cenc_list_data = dict(full)
+            await runtime.poll_lists()
+            self.assertEqual(len(pushed), 1)
+
+            for key in old_keys:
+                runtime.state['seen'][key] = time.time() - 20 * 86400
+            await runtime._save_state()
+
+            restarted_source = FakeSource()
+            restarted_pushed = []
+            restarted = self.runtime(restarted_source, restarted_pushed)
+            restarted_source.cenc_list_data = dict(full)
+            await restarted.poll_lists()
+            self.assertEqual(restarted_pushed, [], '超龄但仍在完整列表中的事件不应重播')
+            for key in old_keys:
+                self.assertIn(key, restarted.state['seen'])
+            self.assertGreater(
+                restarted.state['seen']['cenc:CENC.OLD:1'], time.time() - 60,
+                '仍在列表中的键应被刷新',
+            )
+
+            for key in old_keys:
+                restarted.state['seen'][key] = time.time() - 15 * 86400
+            restarted_source.cenc_list_data = {}
+            await restarted.poll_lists()
+            self.assertIn('cenc:CENC.OLD:1', restarted.state['seen'], '空结果不清理')
+
+            partial = {f'No{index}': cenc_list_item(index) for index in range(1, 40)}
+            restarted_source.cenc_list_data = dict(partial)
+            await restarted.poll_lists()
+            self.assertIn('cenc:CENC.OLD:1', restarted.state['seen'], '半页不清理')
+
+            restarted_source.cenc_list = AsyncMock(
+                side_effect=plugin.sources.SourceError('cenc_list', 'boom'),
+            )
+            await restarted.poll_lists()
+            self.assertIn('cenc:CENC.OLD:1', restarted.state['seen'], '源异常不清理')
+
+            del restarted_source.cenc_list
+            restarted_source.cenc_list_data = dict(baseline)
+            await restarted.poll_lists()
+            self.assertNotIn('cenc:CENC.OLD:1', restarted.state['seen'])
+            self.assertNotIn('alert:earthquake:cenc:CENC.OLD', restarted.state['seen'])
+            self.assertEqual(restarted_pushed, [], '回收旧键不能触发补推')
+
+        asyncio.run(scenario())
+
+    def test_restart_restores_pushed_identity_from_event_store(self):
+        source = FakeSource()
+        pushed = []
+        runtime = self.runtime(source, pushed)
+
+        async def scenario():
+            source.cenc_eew_data = dict(CENC_EEW)
+            await runtime.poll_eew()
+            report = dict(
+                CENC_EEW,
+                EventID='CENC.HIST',
+                ReportNum=1,
+                OriginTime='2026-10-31 12:00:00',
+                HypoCenter='历史地点',
+            )
+            source.cenc_eew_data = dict(report)
+            await runtime.poll_eew()
+            self.assertEqual(len(pushed), 1)
+            self.assertEqual(runtime.store.recent(1)[0]['status'], 'pushed')
+
+            runtime.state['seen'].pop('cenc_eew:CENC.HIST:1')
+            runtime.state['seen'].pop('alert:earthquake:cenc_eew:CENC.HIST')
+            await runtime._save_state()
+
+            restarted_source = FakeSource()
+            restarted_pushed = []
+            restarted = self.runtime(restarted_source, restarted_pushed)
+            restarted_source.cenc_eew_data = dict(report)
+            await restarted.poll_eew()
+            self.assertEqual(restarted_pushed, [], '同一报次不应补发')
+
+            restarted_source.cenc_eew_data = dict(report, ReportNum=2)
+            await restarted.poll_eew()
+            self.assertEqual(restarted_pushed, [], '同事件新报次不应重复播报')
+            row = restarted.store.recent(1)[0]
+            self.assertEqual(row['event_key'], 'cenc_eew:CENC.HIST:2')
+            self.assertEqual(row['status'], 'ignored')
+            self.assertEqual(row['detail'], '同一地震已播报')
+
+        asyncio.run(scenario())
+
+    def test_filtered_and_intermediate_history_do_not_block_first_eligible_report(self):
+        source = FakeSource()
+        pushed = []
+        runtime = self.runtime(source, pushed)
+        runtime.state['initialized']['jma_eew'] = True
+        plugin.state_mod.save(runtime.state, runtime.state_path)
+        runtime.store.record_event(
+            event_key='jma_eew:FILTERED:1', kind='earthquake', status='filtered',
+            source='jma_eew', event_id='FILTERED', report_num=1, detail='过滤',
+        )
+        runtime.store.record_event(
+            event_key='jma_eew:INTER:2', kind='earthquake', status='ignored',
+            source='jma_eew', event_id='INTER', report_num=2, detail='JMA 中间报',
+        )
+        runtime.prepare()
+
+        async def scenario():
+            source.jma_eew_data = dict(JMA_EEW, EventID='FILTERED', Serial=4, isFinal=True)
+            await runtime.poll_eew()
+            source.jma_eew_data = dict(JMA_EEW, EventID='INTER', Serial=4, isFinal=True)
+            await runtime.poll_eew()
+            self.assertEqual(len(pushed), 2, '无播报历史不应阻止后续首个合格报次')
+
+        asyncio.run(scenario())
+
+    def test_sqlite_unavailable_keeps_existing_json_dedup(self):
+        source = FakeSource()
+        pushed = []
+        runtime = self.runtime(source, pushed)
+
+        async def scenario():
+            source.cenc_eew_data = dict(CENC_EEW)
+            await runtime.poll_eew()
+            quake = dict(CENC_EEW, EventID='JSON.ONLY', OriginTime='2026-10-31 12:00:00')
+            source.cenc_eew_data = dict(quake)
+            await runtime.poll_eew()
+            self.assertEqual(len(pushed), 1)
+
+            runtime.store._ready = False
+            runtime.store._error = 'unavailable'
+            runtime.prepare()
+            source.cenc_eew_data = dict(quake)
+            await runtime.poll_eew()
+            self.assertEqual(len(pushed), 1, '库不可用时 JSON 去重仍生效')
+
+        asyncio.run(scenario())
+
+    def test_jma_eew_and_jma_list_same_event_id_stay_independent(self):
+        source = FakeSource()
+        pushed = []
+        runtime = self.runtime(source, pushed)
+        baseline = {f'No{index}': jma_list_item(index) for index in range(1, 41)}
+
+        async def scenario():
+            source.jma_list_data = dict(baseline)
+            source.jma_eew_data = dict(JMA_EEW, EventID='SHARED.ID', Serial=1, isFinal=True)
+            await runtime.poll_lists()
+            await runtime.poll_eew()
+            self.assertEqual(pushed, [], '首轮基线不推送')
+
+            source.jma_eew_data = dict(JMA_EEW, EventID='SHARED.ID', Serial=2, isFinal=True)
+            await runtime.poll_eew()
+            self.assertEqual(len(pushed), 1)
+
+            full = dict(baseline)
+            full['No41'] = jma_list_item(41, 'SHARED.ID', occurred_at='2026-10-31 12:00:00')
+            source.jma_list_data = dict(full)
+            await runtime.poll_lists()
+            self.assertEqual(len(pushed), 2, 'EEW 与正式情报是独立来源')
+
+        asyncio.run(scenario())
 
 
 if __name__ == '__main__':
