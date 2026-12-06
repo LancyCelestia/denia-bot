@@ -69,5 +69,100 @@ class StateTest(unittest.TestCase):
         self.assertEqual(set(state['seen']), {'b', 'c'})
 
 
+    def test_prune_keeps_earthquake_keys_outside_capacity_and_age(self):
+        state = state_mod.new_state()
+        now = 2_000_000
+        for index in range(5):
+            state_mod.mark_seen(state, f'jian:weather:{index}', now - index)
+        earthquake = {
+            'cenc:CD.1:1': now - 30 * 86400,
+            'alert:earthquake:cenc:CD.1': now - 30 * 86400,
+            'cenc_eew:EEW.1:2': now - 30 * 86400,
+            'jma:JP.1:1': now - 30 * 86400,
+            'alert:earthquake:jma:JP.1': now - 30 * 86400,
+            'jma_eew:JE.1:3': now - 30 * 86400,
+        }
+        for key, when in earthquake.items():
+            state_mod.mark_seen(state, key, when)
+        state_mod.prune(state, keep=2, now=now)
+        self.assertEqual(
+            set(state['seen']),
+            set(earthquake) | {'jian:weather:0', 'jian:weather:1'},
+        )
+        self.assertEqual(state['seen']['cenc:CD.1:1'], now - 30 * 86400)
+
+    def test_refresh_updates_existing_keys_for_source_only(self):
+        state = state_mod.new_state()
+        now = 2_000_000
+        for key in (
+            'cenc:CD.A:1',
+            'alert:earthquake:cenc:CD.A',
+            'cenc_eew:EEW.B:1',
+            'jma:JP.C:1',
+            'jian:weather:W',
+        ):
+            state_mod.mark_seen(state, key, now - 100)
+        state_mod.refresh_earthquake_seen(
+            state,
+            'cenc',
+            {
+                'cenc:CD.A:1',
+                'alert:earthquake:cenc:CD.A',
+                'cenc:CD.NEW:1',
+                'alert:earthquake:cenc:CD.NEW',
+            },
+            complete=False,
+            now=now,
+        )
+        self.assertEqual(state['seen']['cenc:CD.A:1'], now)
+        self.assertEqual(state['seen']['alert:earthquake:cenc:CD.A'], now)
+        self.assertNotIn('cenc:CD.NEW:1', state['seen'], '新事件不能被预标为已处理')
+        self.assertNotIn('alert:earthquake:cenc:CD.NEW', state['seen'])
+        self.assertEqual(state['seen']['cenc_eew:EEW.B:1'], now - 100)
+        self.assertEqual(state['seen']['jma:JP.C:1'], now - 100)
+        self.assertEqual(state['seen']['jian:weather:W'], now - 100)
+
+    def test_refresh_complete_prunes_only_stale_absent_keys_for_source(self):
+        state = state_mod.new_state()
+        now = 2_000_000
+        stale = now - 15 * 86400
+        for key in (
+            'cenc:CD.OLD:1',
+            'alert:earthquake:cenc:CD.OLD',
+            'cenc:CD.RECENT:1',
+            'cenc:CD.ACTIVE:1',
+            'alert:earthquake:cenc:CD.ACTIVE',
+            'cenc_eew:EEW.OLD:1',
+            'jma:JP.OLD:1',
+            'jian:weather:OLD',
+        ):
+            state_mod.mark_seen(state, key, stale)
+        state_mod.mark_seen(state, 'cenc:CD.RECENT:1', now - 10)
+        state_mod.refresh_earthquake_seen(
+            state,
+            'cenc',
+            {'cenc:CD.ACTIVE:1', 'alert:earthquake:cenc:CD.ACTIVE'},
+            complete=True,
+            now=now,
+        )
+        self.assertNotIn('cenc:CD.OLD:1', state['seen'])
+        self.assertNotIn('alert:earthquake:cenc:CD.OLD', state['seen'])
+        self.assertEqual(state['seen']['cenc:CD.RECENT:1'], now - 10, '近期键即使不在本页也保留')
+        self.assertEqual(state['seen']['cenc:CD.ACTIVE:1'], now)
+        self.assertEqual(state['seen']['alert:earthquake:cenc:CD.ACTIVE'], now)
+        self.assertIn('cenc_eew:EEW.OLD:1', state['seen'], '不能把 cenc_eew 当成 cenc')
+        self.assertIn('jma:JP.OLD:1', state['seen'])
+        self.assertIn('jian:weather:OLD', state['seen'])
+
+    def test_refresh_incomplete_never_prunes(self):
+        state = state_mod.new_state()
+        now = 2_000_000
+        state_mod.mark_seen(state, 'cenc:CD.OLD:1', now - 15 * 86400)
+        state_mod.refresh_earthquake_seen(
+            state, 'cenc', set(), complete=False, now=now,
+        )
+        self.assertIn('cenc:CD.OLD:1', state['seen'])
+
+
 if __name__ == '__main__':
     unittest.main()

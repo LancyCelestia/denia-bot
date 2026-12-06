@@ -81,6 +81,23 @@ class EventStoreTest(unittest.TestCase):
         self.assertEqual(deleted['events'], 1)
         self.assertEqual({row['event_key'] for row in self.db.recent(10)}, {'new'})
 
+    def test_earthquake_dedup_history_marks_pushed_and_skips_old(self):
+        now = time.time()
+        self.add('eq:old', when=now - 40 * 86400)
+        self.add('eq:no-push', when=now - 100)
+        self.add('eq:pushed', when=now - 50)
+        self.assertTrue(self.db.record_push(
+            'eq:pushed', target_type='group', target='123', ok=True,
+        ))
+        self.add('weather:1', kind='weather', source='jian', when=now)
+        rows = {row['event_key']: row for row in self.db.earthquake_dedup_history()}
+        self.assertEqual(set(rows), {'eq:no-push', 'eq:pushed'})
+        self.assertFalse(bool(rows['eq:no-push']['had_push']))
+        self.assertTrue(bool(rows['eq:pushed']['had_push']))
+        self.assertEqual(rows['eq:pushed']['source'], 'cenc_eew')
+        self.assertEqual(rows['eq:pushed']['event_id'], '1')
+        self.assertGreater(rows['eq:pushed']['last_seen'], 0)
+
     def test_source_health(self):
         self.assertTrue(self.db.sync_health({'cenc': 1234.0}, {'jian': 'token expired'}))
         con = sqlite3.connect(self.path)
