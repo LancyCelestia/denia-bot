@@ -1,5 +1,6 @@
 """Translate upstream sender components to OneBot v11 actions."""
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from urllib.parse import unquote, urlparse
@@ -74,10 +75,17 @@ class Transport:
     def mapped_path(self, path):
         if self.config and self.config.container_cache_dir:
             try:
-                relative = Path(path).resolve().relative_to(self.config.cache_dir.resolve())
-                return PurePosixPath(self.config.container_cache_dir, *relative.parts)
+                source = Path(path).resolve()
+                relative = source.relative_to(self.config.cache_dir.resolve())
             except ValueError:
+                return None
+            # 机器人服务用 UMask=0077，协议端容器内的 SnowLuma 以 UID 1000
+            # 运行；共享缓存里的卡片/媒体必须可读，否则发送会报 EACCES。
+            try:
+                os.chmod(source, 0o644)
+            except OSError:
                 pass
+            return PurePosixPath(self.config.container_cache_dir, *relative.parts)
         return None
 
     def segment(self, item):
