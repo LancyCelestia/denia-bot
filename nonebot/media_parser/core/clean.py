@@ -6,7 +6,7 @@ from apscheduler.triggers.cron import CronTrigger
 
 from nonebot import logger
 
-from .config import PluginConfig
+from .config import PluginConfig, ensure_shared_cache_dir
 
 
 class CacheCleaner:
@@ -45,7 +45,7 @@ class CacheCleaner:
         loop = asyncio.get_running_loop()
         try:
             await loop.run_in_executor(None, shutil.rmtree, self.cfg.cache_dir)
-            self.cfg.cache_dir.mkdir(parents=True, exist_ok=True)
+            ensure_shared_cache_dir(self.cfg.cache_dir, self.cfg.container_cache_dir)
             logger.info("Cache directory cleaned and recreated.")
         except Exception:
             logger.exception("Error while cleaning cache directory.")

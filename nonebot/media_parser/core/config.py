@@ -27,6 +27,21 @@ def config_lock(path: Path):
         connection.close()
 
 
+def ensure_shared_cache_dir(cache_dir: Path, container_cache_dir: str | None) -> None:
+    """Keep the container-shared cache traversable by SnowLuma.
+
+    qqbot.service runs with UMask=0077, so a cache directory recreated by the
+    daily cleaner would be 0700 root and block the UID 1000 SnowLuma process
+    even when every file inside is chmodded 0644.
+    """
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    if container_cache_dir:
+        try:
+            os.chmod(cache_dir, 0o755)
+        except OSError:
+            pass
+
+
 class ConfigNode:
     """
     配置节点, 把 dict 变成强类型对象。
@@ -300,7 +315,7 @@ class PluginConfig(ConfigNode):
         if self.snowluma_container_cache:
             self.cache_dir = Path(__file__).resolve().parents[3] / 'snowluma' / 'parser-cache'
             self.container_cache_dir = '/app/data/parser-cache'
-        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        ensure_shared_cache_dir(self.cache_dir, self.container_cache_dir)
         self.cookie_dir = self.data_dir / "cookies"
         self.cookie_dir.mkdir(parents=True, exist_ok=True)
         self.default_template_file = self.plugin_dir / "default_template.json"
