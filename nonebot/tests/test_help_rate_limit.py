@@ -11,6 +11,44 @@ import plugins.gate as gate
 from nonebot.exception import FinishedException
 
 
+def test_protocol_path_makes_help_image_readable(tmp_path):
+    import os
+    import stat
+    from types import SimpleNamespace
+
+    target = tmp_path / 'help.png'
+    target.write_bytes(b'png')
+    os.chmod(target, 0o600)
+    cfg = SimpleNamespace(
+        cache_dir=tmp_path,
+        container_cache_dir='/app/data/parser-cache',
+    )
+    with patch('media_parser.core.config.PluginConfig', return_value=cfg):
+        uri = gate._protocol_path(target)
+    assert uri == 'file:///app/data/parser-cache/help.png'
+    if os.name != 'nt':
+        # Windows chmod only toggles the read-only bit.
+        assert stat.S_IMODE(target.stat().st_mode) == 0o644
+
+
+def test_protocol_path_leaves_outside_files_untouched(tmp_path):
+    import os
+    import stat
+    from types import SimpleNamespace
+
+    cache = tmp_path / 'cache'
+    cache.mkdir()
+    target = tmp_path / 'outside.png'
+    target.write_bytes(b'png')
+    os.chmod(target, 0o600)
+    cfg = SimpleNamespace(cache_dir=cache, container_cache_dir='/app/data/parser-cache')
+    with patch('media_parser.core.config.PluginConfig', return_value=cfg):
+        result = gate._protocol_path(target)
+    assert result == target
+    if os.name != 'nt':
+        assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
 def test_sliding_window_expires_requests_individually():
     limiter = gl.HelpRateLimiter()
     assert all(limiter.acquire('one', now=t) for t in (100, 110, 120, 130, 140))
