@@ -45,10 +45,10 @@ def build_html(groups, *, title, subtitle, footer):
 
 
 def _output_path():
-    from media_parser.core.config import PluginConfig
-    cache = PluginConfig().cache_dir
-    cache.mkdir(parents=True, exist_ok=True)
-    return cache / f'qqbot-help-{uuid.uuid4().hex}.png'
+    from media_parser.core.config import PluginConfig, ensure_shared_cache_dir
+    cfg = PluginConfig()
+    ensure_shared_cache_dir(cfg.cache_dir, cfg.container_cache_dir)
+    return cfg.cache_dir / f'qqbot-help-{uuid.uuid4().hex}.png'
 
 
 def render_help_image(groups, *, title, subtitle, footer) -> Path:
