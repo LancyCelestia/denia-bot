@@ -29,6 +29,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -304,7 +305,14 @@ def _protocol_path(path):
         cfg = PluginConfig()
         if not cfg.container_cache_dir:
             return path
-        relative = Path(path).resolve().relative_to(cfg.cache_dir.resolve())
+        source = Path(path).resolve()
+        relative = source.relative_to(cfg.cache_dir.resolve())
+        # 机器人服务用 UMask=0077，协议端容器内的 SnowLuma 以 UID 1000
+        # 运行；帮助图片必须可读，否则发送会报 EACCES 并回退文本。
+        try:
+            os.chmod(source, 0o644)
+        except OSError:
+            pass
         return PurePosixPath(cfg.container_cache_dir, *relative.parts).as_uri()
     except Exception:  # noqa: BLE001 - 换算不了就按原路径发
         return path
