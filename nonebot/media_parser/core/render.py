@@ -15,6 +15,7 @@ from card_document import document, text, paragraphs, image_uri, split_text
 from render_client import render_document_async
 from .data import ParseResult
 from .perf import mark, phase
+from .config import ensure_shared_cache_dir
 
 STYLE='''
 .sheet{padding:28px;background:#fbfaf7;color:#292a2c;font-size:23px}.panel{background:#fff;border-color:#e8e5df}
@@ -298,7 +299,7 @@ class Renderer:
                 html=await self.build_html(result)
             with phase("renderer"):
                 pages=await render_document_async(html,width=self.DEFAULT_CARD_WIDTH,source='parser')
-            self.cfg.cache_dir.mkdir(parents=True,exist_ok=True)
+            ensure_shared_cache_dir(self.cfg.cache_dir, self.cfg.container_cache_dir)
             stem=f'card_{uuid.uuid4().hex}'
             paths=[]
             for index,png in enumerate(pages):
