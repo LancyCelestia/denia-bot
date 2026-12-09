@@ -61,6 +61,12 @@ def claim_push(id, date, path=PATH):
 ATTRIBUTION = '数据来源：和风天气 https://developer.qweather.com/attribution.html'
 BEIJING = timezone(timedelta(hours=8))
 WEEKDAYS = '一二三四五六日'
+WIND_COMPASS = {
+    'n': '北风', 'nne': '东北偏北风', 'ne': '东北风', 'ene': '东北偏东风',
+    'e': '东风', 'ese': '东南偏东风', 'se': '东南风', 'sse': '东南偏南风',
+    's': '南风', 'ssw': '西南偏南风', 'sw': '西南风', 'wsw': '西南偏西风',
+    'w': '西风', 'wnw': '西北偏西风', 'nw': '西北风', 'nnw': '西北偏北风',
+}
 
 
 def _value(node, *path):
@@ -74,12 +80,19 @@ def _value(node, *path):
     return None if node in (None, '') else node
 
 
-def _number(value):
+def _float(value):
     try:
-        number = float(value)
+        return float(value)
     except (TypeError, ValueError):
         return None
-    return int(number) if number.is_integer() else round(number, 1)
+
+
+def _number(value):
+    number = _float(value)
+    if number is None:
+        return None
+    number = round(number, 1)
+    return int(number) if number.is_integer() else number
 
 
 def _shown(value):
@@ -97,23 +110,37 @@ def _day_label(date_text, today):
 
 
 def _current_facts(x):
-    """可选格：接口返回了才显示。字段名按和风 v1 的常见写法兼容几种，取不到就跳过。"""
+    """可选格：接口返回了才显示。和风 v1 的 humidity 是 0~1 的比例，能见度单位是米。"""
     facts = []
-    humidity = _number(_value(x, 'relativeHumidity')) if _value(x, 'relativeHumidity') is not None else _number(_value(x, 'humidity'))
+    humidity = _float(_value(x, 'humidity'))
+    if humidity is None:
+        humidity = _float(_value(x, 'relativeHumidity'))
     if humidity is not None:
+        humidity = _number(humidity * 100) if 0 <= humidity <= 1 else _number(humidity)
         facts.append(('湿度', f'{humidity}%'))
     wind = x.get('wind') if isinstance(x.get('wind'), dict) else {}
-    direction = _value(wind, 'direction', 'text') or _value(wind, 'directionText') or _value(wind, 'direction')
-    scale = _value(wind, 'scale')
+    direction = _value(wind, 'direction', 'text') or _value(wind, 'directionText')
+    if not direction:
+        direction = WIND_COMPASS.get(str(_value(wind, 'direction', 'compass') or '').lower(), '')
+    if not direction:
+        raw = wind.get('direction')
+        direction = raw if isinstance(raw, str) else ''  # 只有角度时不显示「270 风」
+    scale = _number(_value(wind, 'scale'))
     speed = _number(_value(wind, 'speed'))
-    if isinstance(direction, (int, float)):
-        direction = None  # 只有角度时不显示，避免出现「270 风」
+    speed_node = wind.get('speed')
+    speed_unit = (speed_node.get('unit') or '') if isinstance(speed_node, dict) else ''
     if direction or scale is not None or speed is not None:
-        part = f'{scale} 级' if scale is not None else (f'{speed} km/h' if speed is not None else '')
+        part = f'{scale} 级' if scale is not None else (f'{speed} {speed_unit}'.strip() if speed is not None else '')
         facts.append(('风', ' '.join(p for p in (str(direction or ''), part) if p) or '—'))
-    visibility = _number(_value(x, 'visibility'))
+    visibility = _float(_value(x, 'visibility'))
     if visibility is not None:
-        facts.append(('能见度', f'{visibility} km'))
+        node = x.get('visibility')
+        unit = (node.get('unit') or '') if isinstance(node, dict) else ''
+        # 官方 v1 总带 unit；缺失时按数值大小兼容旧接口（>100 视为米）。
+        if unit == 'm' or (not unit and visibility > 100):
+            facts.append(('能见度', f'{visibility / 1000:.1f} km'))
+        else:
+            facts.append(('能见度', f'{_number(visibility)} {unit or "km"}'))
     return facts[:3]
 
 

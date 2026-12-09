@@ -45,18 +45,22 @@ def card_blocks(html):
     return html
 
 
-def lookup_then(payload):
+DEFAULT_LOCATION = {'name': '西湖', 'adm1': '浙江省', 'adm2': '杭州市', 'lat': '30.25', 'lon': '120.13'}
+HUIZHOU = {'name': '惠州', 'adm1': '广东省', 'adm2': '惠州市', 'lat': '23.11', 'lon': '114.42'}
+
+
+def lookup_then(payload, location=DEFAULT_LOCATION):
     def handler(request):
         if request.url.path.endswith('/city/lookup'):
-            return httpx.Response(200, json={'location': [{'name': '西湖', 'adm1': '浙江省', 'adm2': '杭州市', 'lat': '30.25', 'lon': '120.13'}]})
+            return httpx.Response(200, json={'location': [location]})
         return httpx.Response(200, json=payload)
     return handler
 
 
-def fetch(payload, forecast, now=None):
+def fetch(payload, forecast, now=None, location=DEFAULT_LOCATION):
     async def run():
-        async with httpx.AsyncClient(transport=httpx.MockTransport(lookup_then(payload))) as client:
-            return await weather_service.fetch_view('abc.qweatherapi.com', 'k', '西湖', forecast, client, now=now)
+        async with httpx.AsyncClient(transport=httpx.MockTransport(lookup_then(payload, location))) as client:
+            return await weather_service.fetch_view('abc.qweatherapi.com', 'k', location['name'], forecast, client, now=now)
     return asyncio.run(run())
 
 
@@ -98,6 +102,55 @@ class WeatherViewTest(unittest.TestCase):
         view = fetch(payload, False, TODAY)
         self.assertEqual(view['facts'], [('湿度', '68%'), ('风', '东北风 2 级')])
         self.assertIn('东北风 2 级', weather_image.build_html(view))
+
+    def test_issue_96_huizhou_units(self):
+        payload = {'current': {'condition': {'text': '多云'}, 'temperature': {'value': 20}, 'feelsLike': {'value': 21},
+                               'humidity': 0.8,
+                               'wind': {'direction': {'degree': 226, 'compass': 'sw'}, 'scale': 3},
+                               'visibility': {'value': 30040, 'unit': 'm'}}}
+        view = fetch(payload, False, datetime(2026, 12, 9, 19, 19, tzinfo=BEIJING), HUIZHOU)
+        self.assertEqual(view['facts'], [('湿度', '80%'), ('风', '西南风 3 级'), ('能见度', '30.0 km')])
+        self.assertEqual(view['queried_at'], '12月9日 周三 19:19')
+        html = card_blocks(weather_image.build_html(view))
+        self.assertIn('<b>80%</b>', html)
+        self.assertIn('<b>30.0 km</b>', html)
+
+    def test_qweather_v1_units_are_normalized(self):
+        payload = {'current': dict(CURRENT['current'], humidity=0.9,
+                                   wind={'direction': {'compass': 'sw', 'degree': 226},
+                                         'scale': 3, 'speed': {'value': 4.74, 'unit': 'm/s'}},
+                                   visibility={'value': 29020, 'unit': 'm'})}
+        view = fetch(payload, False, TODAY)
+        self.assertEqual(view['facts'], [('湿度', '90%'), ('风', '西南风 3 级'), ('能见度', '29.0 km')])
+
+    def test_humidity_fraction_boundaries(self):
+        for value, expected in ((0, '0%'), (0.8, '80%'), (0.69, '69%'), (1, '100%'), (68, '68%')):
+            with self.subTest(value=value):
+                view = fetch({'current': dict(CURRENT['current'], humidity=value)}, False, TODAY)
+                self.assertEqual(view['facts'], [('湿度', expected)])
+
+    def test_visibility_units(self):
+        for raw, expected in (({'value': 30040, 'unit': 'm'}, '30.0 km'),
+                              (30040, '30.0 km'),
+                              ({'value': 30040}, '30.0 km'),
+                              ({'value': 12, 'unit': 'km'}, '12 km'),
+                              (12, '12 km')):
+            with self.subTest(raw=raw):
+                view = fetch({'current': dict(CURRENT['current'], visibility=raw)}, False, TODAY)
+                self.assertEqual(view['facts'], [('能见度', expected)])
+
+    def test_wind_compass_directions(self):
+        for compass, expected in (('n', '北风'), ('ne', '东北风'), ('e', '东风'), ('se', '东南风'),
+                                  ('s', '南风'), ('sw', '西南风'), ('w', '西风'), ('nw', '西北风')):
+            with self.subTest(compass=compass):
+                payload = {'current': dict(CURRENT['current'], wind={'direction': {'compass': compass}, 'scale': 3})}
+                view = fetch(payload, False, TODAY)
+                self.assertEqual(view['facts'], [('风', f'{expected} 3 级')])
+
+    def test_wind_speed_keeps_api_unit(self):
+        payload = {'current': dict(CURRENT['current'], wind={'speed': {'value': 4.74, 'unit': 'm/s'}})}
+        view = fetch(payload, False, TODAY)
+        self.assertEqual(view['facts'], [('风', '4.7 m/s')])
 
 
 class WeatherCardTest(unittest.TestCase):
