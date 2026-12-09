@@ -6,6 +6,7 @@
 
 ### 新增
 
+- 管理面板「服务器状态」：刷新按钮旁新增 Grafana 式自动刷新间隔（关闭 / 5 秒 / 10 秒 / 30 秒 / 1 分钟 / 5 分钟，默认 5 秒）；只在状态页可见且标签页前台时轮询，失败保留上次数据，选择记在 `localStorage`。
 - 链接解析：管理面板支持导入浏览器扩展导出的 Netscape `cookies.txt`。B 站沿用现有导入接口，其他含 `cookies` 字段的平台使用通用 `POST /api/parser/cookies`；按目标平台域名过滤、保留 `#HttpOnly_`、丢弃过期项、拒绝超过 32 KiB 的文件，并原子写入 `data/media_parser/cookies/<platform>_cookies.txt`（POSIX 0600）以便运行中的解析器按 mtime 重载，无需重启机器人。B 站凭据模板与小红书等动态凭据区都增加了文件选择入口。
 
 ### 修复与加固
