@@ -288,6 +288,14 @@ class PanelTest(unittest.TestCase):
             data = dashboard.status_overview(None)
         self.assertEqual(data['system'], fake)
 
+    def test_status_page_exposes_auto_refresh_control(self):
+        html = (Path(dashboard.__file__).with_name('dashboard.html')).read_text(encoding='utf-8')
+        self.assertIn('id="statusAuto"', html)
+        self.assertIn('<option value="5" selected>5 秒</option>', html)
+        for name in ('setStatusAutoRefresh', 'startStatusAutoRefresh', 'initStatusAutoRefresh'):
+            self.assertIn(f'function {name}', html)
+        self.assertIn('async function loadStatus(silent=false)', html)
+
 
 class FakeRequest:
     def __init__(self, payload):

@@ -913,7 +913,7 @@ html[data-skin="academia"] #app .head-right .btn:hover{background:#5c4033;border
 <div class="controls"><label class="parser-toggle"><input id="memeEnabled" type="checkbox">启用表情包</label><button type="button" onclick="run(loadMemes)">刷新</button></div>
 <div class="subsection"><h3>不使用表情的会话</h3><label class="parser-field"><span>每行一个，填写 group:群号 或 private:QQ号；留空代表所有会话都可使用。</span><textarea id="memeDisabledScopes" placeholder="group:123456"></textarea></label><div class="parser-actions"><button class="primary" type="button" onclick="saveMemeRules()">保存使用规则</button><span id="memeSaved" class="hint" role="status"></span></div></div>
 <div class="subsection"><h3>添加分类</h3><div class="controls"><input id="memeName" maxlength="40" placeholder="分类名称，如 开心" aria-label="分类名称"><input id="memeDescription" maxlength="300" class="grow" placeholder="适用场景，如 庆祝好消息" aria-label="分类适用场景"><button class="primary" type="button" onclick="createMemeCategory()">添加分类</button></div><p class="hint">支持 PNG、JPEG、GIF、WebP，单张最大 5 MB。机器人在合适的场景中可能选用，并非每次都会发送。</p><p id="memeEmpty" class="parser-empty">还没有分类，添加分类后即可上传图片。</p><div id="memeCategories"></div></div></section>
-<section id="status" class="card"><div class="card-head"><div class="card-icon" aria-hidden="true">◧</div><div><h2>服务器状态</h2><p class="section-description">实时资源与历史趋势；采样由机器人每 5 分钟写入，QQ 数据来自最近一次落盘。</p></div></div><div class="status-toolbar"><label class="parser-toggle"><input id="statusEnabled" type="checkbox" role="switch" onchange="run(toggleStatusEnabled)" disabled>服务器状态总开关</label><button id="statusRefresh" type="button" onclick="run(loadStatus)">刷新</button><span id="statusMode" class="hint" role="status">正在读取状态…</span></div>
+<section id="status" class="card"><div class="card-head"><div class="card-icon" aria-hidden="true">◧</div><div><h2>服务器状态</h2><p class="section-description">实时资源与历史趋势，自动刷新间隔可调；采样由机器人每 5 分钟写入，QQ 数据来自最近一次落盘。</p></div></div><div class="status-toolbar"><label class="parser-toggle"><input id="statusEnabled" type="checkbox" role="switch" onchange="run(toggleStatusEnabled)" disabled>服务器状态总开关</label><button id="statusRefresh" type="button" onclick="run(loadStatus)">刷新</button><label class="parser-toggle" title="服务器状态自动刷新间隔">自动刷新<select id="statusAuto" aria-label="服务器状态自动刷新间隔" onchange="setStatusAutoRefresh(this.value)"><option value="0">关闭</option><option value="5" selected>5 秒</option><option value="10">10 秒</option><option value="30">30 秒</option><option value="60">1 分钟</option><option value="300">5 分钟</option></select></label><span id="statusMode" class="hint" role="status">正在读取状态…</span></div>
 <div id="statusDetails" hidden><div class="status-toolbar"><select id="statusRange" onchange="run(loadStatus)"><option value="1">最近 24 小时</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option></select><span id="statusStamp" class="hint"></span></div><div class="host-overview">
   <div class="host-summary" id="statusMetrics"></div>
   <div class="host-resource-grid">
@@ -1383,9 +1383,9 @@ async function markBasicsGuideDone(message){
   if(pluginGuidePending&&!$('pluginGuide').open){pluginGuidePending=false;$('pluginGuide').showModal()}
 }
 async function skipBasicsGuide(){await markBasicsGuideDone('已跳过 Bot 基本设置引导；之后可在「Bot 基本设置」中修改')}
-async function enterApp(){$('auth').hidden=true;$('app').hidden=false;await run(loadOnboarding);await loadPlugins();await run(loadEmbedding);await run(loadBotName);await run(loadPersona);await run(loadModelPref);await loadBotStatus();await loadBotUpdate();startStatusPolling();await refresh();await loadMaster();await loadParser();await loadLogsPage();await loadTokens();await loadStatus();await loadSuperusers();await loadEpic();await run(loadRenderer);await run(loadDisaster);await run(loadGameEvents);await run(loadBilibili);await run(loadMemes)}
+async function enterApp(){$('auth').hidden=true;$('app').hidden=false;await run(loadOnboarding);await loadPlugins();await run(loadEmbedding);await run(loadBotName);await run(loadPersona);await run(loadModelPref);await loadBotStatus();await loadBotUpdate();startStatusPolling();await refresh();await loadMaster();await loadParser();await loadLogsPage();await loadTokens();initStatusAutoRefresh();await loadStatus();await loadSuperusers();await loadEpic();await run(loadRenderer);await run(loadDisaster);await run(loadGameEvents);await run(loadBilibili);await run(loadMemes)}
 async function resumeSession(){try{let r=await fetch('/api/session');if(!r.ok)return;let x=await r.json();csrf=x.csrf;if(x.must_change){showFirstRun();return}await enterApp()}catch(e){/* 未登录，停在登录框 */}}
-async function changePassword(){run(async()=>{const p=$('newPassword').value,c=$('confirmPassword').value;if(p.length<12||p.length>256)throw Error('密码长度须为 12 到 256 位');if(p!==c)throw Error('两次输入的密码不一致');await api('/api/password',{password:p});$('newPassword').value='';$('confirmPassword').value='';$('accountMessage').textContent='';csrf='';if(statusTimer){clearInterval(statusTimer);statusTimer=null}$('app').hidden=true;$('auth').hidden=false;$('login').hidden=false;$('firstRun').hidden=true;notice('密码已修改，请使用新密码登录')})}
+async function changePassword(){run(async()=>{const p=$('newPassword').value,c=$('confirmPassword').value;if(p.length<12||p.length>256)throw Error('密码长度须为 12 到 256 位');if(p!==c)throw Error('两次输入的密码不一致');await api('/api/password',{password:p});$('newPassword').value='';$('confirmPassword').value='';$('accountMessage').textContent='';csrf='';if(statusTimer){clearInterval(statusTimer);statusTimer=null}stopStatusAutoRefresh();$('app').hidden=true;$('auth').hidden=false;$('login').hidden=false;$('firstRun').hidden=true;notice('密码已修改，请使用新密码登录')})}
 function options(id,items){let el=$(id),old=el.value;el.replaceChildren();items.forEach(x=>{let o=document.createElement('option');o.value=x.value;o.textContent=x.label;el.append(o)});if(items.some(x=>x.value===old))el.value=old}
 function button(label,fn){let b=document.createElement('button');b.textContent=label;b.onclick=()=>run(fn);return b}
 let restartPending=false,statusRequest=0,statusTimer=null;
@@ -2475,29 +2475,73 @@ function renderStatusChart(points){
   let full=document.createElementNS(SVG_NS,'text');full.setAttribute('x',P);full.setAttribute('y',P+8);full.setAttribute('fill',cssVar('--text-11'));full.setAttribute('font-size','10');full.textContent='100%';svg.append(full);
 }
 function refreshStatusChartColors(){if(lastStatusPoints)renderStatusChart(lastStatusPoints)}
-let statusRevision=0,statusWriting=false,statusDirty=false;
+let statusRevision=0,statusWriting=false,statusDirty=false,statusLoading=false,statusAutoTimer=null,statusAutoSeconds=5;
+const STATUS_AUTO_KEY='statusAutoSeconds';
+const STATUS_AUTO_OPTIONS=[0,5,10,30,60,300];
 $('statusDetails').addEventListener('input',event=>{if(event.target.id!=='statusRange')statusDirty=true});
+function statusAutoText(seconds){return seconds>=60?`${seconds/60} 分钟`:`${seconds} 秒`}
+function stopStatusAutoRefresh(){if(statusAutoTimer){clearInterval(statusAutoTimer);statusAutoTimer=null}}
+function startStatusAutoRefresh(){
+  stopStatusAutoRefresh();
+  if(!(statusAutoSeconds>0))return;
+  statusAutoTimer=setInterval(()=>{
+    if(document.hidden || $('app').hidden || $('status').hidden || statusWriting || statusLoading || !$('statusEnabled').checked)return;
+    loadStatus(true).catch(()=>{});
+  },statusAutoSeconds*1000);
+}
+function statusModeText(enabled){
+  if(!enabled)return '已关闭，不采集或展示服务器状态。';
+  return statusAutoSeconds>0?`已开启 · 自动刷新 ${statusAutoText(statusAutoSeconds)}`:'已开启 · 自动刷新关闭';
+}
+function setStatusAutoRefresh(value){
+  const seconds=Number(value);
+  statusAutoSeconds=STATUS_AUTO_OPTIONS.includes(seconds)?seconds:5;
+  try{localStorage.setItem(STATUS_AUTO_KEY,String(statusAutoSeconds))}catch(e){}
+  $('statusAuto').value=String(statusAutoSeconds);
+  if($('statusEnabled').checked)$('statusMode').textContent=statusModeText(true);
+  if(statusAutoSeconds>0){
+    startStatusAutoRefresh();
+    if(!document.hidden && !$('app').hidden && !$('status').hidden && $('statusEnabled').checked)loadStatus(true).catch(()=>{});
+  }else{
+    stopStatusAutoRefresh();
+  }
+}
+function initStatusAutoRefresh(){
+  let seconds=5;
+  try{const raw=localStorage.getItem(STATUS_AUTO_KEY);if(raw!==null){const saved=Number(raw);if(STATUS_AUTO_OPTIONS.includes(saved))seconds=saved}}catch(e){}
+  statusAutoSeconds=seconds;
+  $('statusAuto').value=String(seconds);
+  if(seconds>0)startStatusAutoRefresh();
+}
+document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden && !$('app').hidden && !$('status').hidden && statusAutoSeconds>0 && !statusWriting)loadStatus(true).catch(()=>{});
+});
 function lockStatus(message){
   $('statusEnabled').disabled=true;
   $('statusDetails').hidden=true;
   $('statusMode').textContent=message;
 }
-async function loadStatus(){
+async function loadStatus(silent=false){
   if(statusWriting)return;
+  if(silent && statusLoading)return;
+  statusLoading=true;
   const revision=++statusRevision;
   const days=Number($('statusRange').value||1);
-  lockStatus('正在读取状态…');
+  if(!silent)lockStatus('正在读取状态…');
   let x;
   try{x=await api('/api/status/overview?days='+days)}catch(error){
     if(revision!==statusRevision)return;
+    if(silent){$('statusMode').textContent='自动刷新失败，保留上次数据，稍后重试。';return}
     lockStatus('未能读取服务器状态，请刷新重试。');throw error;
+  }finally{
+    if(revision===statusRevision)statusLoading=false;
   }
   if(revision!==statusRevision)return;
   const enabled=x.enabled!==false && x.config?.enabled!==false;
   $('statusEnabled').checked=enabled;
   $('statusEnabled').disabled=false;
-  $('statusMode').textContent=enabled?'已开启':'已关闭，不采集或展示服务器状态。';
-  if(!enabled){statusDirty=false;$('statusGrafanaToken').value='';$('statusSaved').textContent='';updateShellLive(x);return}
+  $('statusMode').textContent=statusModeText(enabled);
+  if(!enabled){statusDirty=false;$('statusGrafanaToken').value='';$('statusSaved').textContent='';stopStatusAutoRefresh();updateShellLive(x);return}
   const live=x.live||{},bot=x.bot||{},net=x.network||{},cfg=x.config||{},gf=x.grafana||{};
   if(!statusDirty){
   $('statusGrafanaEnabled').value=gf.enabled?'true':'false';
@@ -2581,6 +2625,7 @@ async function loadStatus(){
   $('statusTargets').value=((cfg.alerts&&cfg.alerts.targets)||[]).join(',');
   }
   $('statusDetails').hidden=false;
+  if(!silent && statusAutoSeconds>0)startStatusAutoRefresh();
   updateShellLive(x);
 }
 async function writeStatusConfig(payload){
@@ -3063,7 +3108,7 @@ for (const link of sectionLinks) {
 }
 initShell();
 showWorkspaceSection(false);
-async function logout(){if(gameJobTimer){clearTimeout(gameJobTimer);gameJobTimer=null}try{await api('/api/logout',{})}catch(e){}csrf='';if(statusTimer){clearInterval(statusTimer);statusTimer=null}$('app').hidden=true;$('auth').hidden=false;$('login').hidden=false;$('firstRun').hidden=true;notice('')}
+async function logout(){if(gameJobTimer){clearTimeout(gameJobTimer);gameJobTimer=null}try{await api('/api/logout',{})}catch(e){}csrf='';if(statusTimer){clearInterval(statusTimer);statusTimer=null}stopStatusAutoRefresh();$('app').hidden=true;$('auth').hidden=false;$('login').hidden=false;$('firstRun').hidden=true;notice('')}
 resumeSession();
 let appearanceTab='appearance';
 let themePresetsLoaded=false,themePresetsLoading=false;
